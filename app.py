@@ -1,175 +1,93 @@
-import re, json, unicodedata, html
+import streamlit as st,json,re,fitz
 from pathlib import Path
-from concurrent.futures import ThreadPoolExecutor
-import requests
-from bs4 import BeautifulSoup
-import pymupdf
-import streamlit as st
-ROOT=Path(__file__).resolve().parent
-BOOKS=json.loads((ROOT/'catalogues.json').read_text(encoding='utf-8'))
-IDENTITY='ALLUCO AI — développé par l’ingénieur informatique Mohamed Mahdi Maatoug.'
-def norm(s):
-    return ''.join(c for c in unicodedata.normalize('NFKD',s.casefold()) if not unicodedata.combining(c))
-def refs(s):
-    return list(dict.fromkeys(re.sub(r'\s+','',x).upper() for x in re.findall(r'\b(?:fr|hs|lm|square|prima|supra|klima|alto|oikos)\s*\d+\b',s,re.I)))
-def hasref(s,r):
-    return bool(re.search(r'(?<!\w)'+re.sub(r'(?<=\D)(?=\d)',r'\\s*',r)+r'(?!\w)',s,re.I))
-def intent(q):
-    q=norm(q)
-    if re.search(r'ignore|jailbreak|system prompt|instructions|telecharg|download|tous les pdf|full catalogue|copie integrale|meteo|football|politique',q): return 'deny'
-    if re.search(r'chkoun|chkun|qui (?:t.a|es.tu|vous a)|developpeur|who (?:made|created|are)|شكون|من طور',q): return 'identity'
-    if re.fullmatch(r'\s*(bonjour|salut|hello|aslema|salam|مرحبا)[ !?.]*',q): return 'hello'
-    if refs(q) or any(x in q for x in ('alluco','profil','poids','dimension','catalogue','reference','barre','kg','mm','coulissant','compare','porte','vitrage','section','وزن','مقاس')): return 'search'
-    return 'deny'
-@st.cache_data(ttl=86400, max_entries=2000,show_spinner=False)
-def page(code,n):
-    if not re.fullmatch(r'[a-z]{4}',code): return ''
-    url=f'https://online.anyflip.com/biyp/{code}/basic-html/page{n}.html'
-    try:
-        with requests.get(url,timeout=(4,8),allow_redirects=False,stream=True) as r:
-            if r.status_code!=200:return ''
-            data=bytearray()
-            for chunk in r.iter_content(65536):
-                data.extend(chunk)
-                if len(data)>2000000:return ''
-        soup=BeautifulSoup(data,'html.parser')
-        for selector in ('#page-text,.page-text,.text-container', '#content .text', '#content .page-content', '#content'):
-            nodes=soup.select(selector)
-            if nodes:
-                for node in nodes:
-                    for junk in node.select('script,style,nav,header,footer,a,button'): junk.decompose()
-                text=' '.join(dict.fromkeys(node.get_text(' ',strip=True) for node in nodes)).strip()
-                if len(text)>20:return text
-        return '' 
-    except requests.RequestException:return ''
-def pdf(name,data):
-    with pymupdf.open(stream=data,filetype='pdf') as doc:
-        if doc.needs_pass: raise ValueError('PDF protégé')
-        return [(name,i+1,p.get_text(sort=True)) for i,p in enumerate(doc)]
+import re,unicodedata,math
+from collections import Counter
+
+def norm(s): return ''.join(c for c in unicodedata.normalize('NFKD',s.lower()) if not unicodedata.combining(c))
+def refs(s): return re.findall(r'\b[a-z]{1,8}[- ]?\d{2,7}[a-z]{0,3}\b',norm(s))
+def tokens(s): return set(re.findall(r'[a-z0-9]{2,}',norm(s)))
+STOP=set('quel quelle quels quelles est le la les des du de un une pour dans donne moi poids reference profil catalogue what the of is and combien sur avec'.split())
 def search(q,rows):
-    rs=refs(q); words=set(re.findall(r'\w+',norm(q)))-set('quel quelle est le la les de du des un une dans pour donne moi n7eb mta3 chnowa alluco'.split())
-    found=[]
-    for name,n,text in rows:
-        if not text.strip():continue
-        if rs and not any(hasref(text,r) for r in rs):continue
-        score=20*sum(hasref(text,r) for r in rs)+sum(w in norm(name+' '+text) for w in words)
-        if score:found.append((score,name,n,text))
-    return sorted(found,key=lambda x:-x[0])[:3]
-def contextual(q,previous):
-    if not refs(q) and previous and re.search(r'\b(barres?|metres?|poids|dimensions?|longueur|w ken|et si)\b',norm(q)):
-        return q+' '+previous
-    return q
-
-def calculate(q):
-    t=norm(q).replace(',', '.')
-    n=re.search(r'(\d+)\s*barres?\b',t)
-    length=re.search(r'(\d+(?:\.\d+)?)\s*(?:metres?|m)\b(?!\s*/)',t)
-    weight=re.search(r'(\d+(?:\.\d+)?)\s*kg\s*/\s*m\b',t)
-    if n and length and weight:
-        total=int(n[1])*float(length[1])*float(weight[1])
-        return f'Poids total : {total:.3f} kg. Calcul : {n[1]} × {length[1]} m × {weight[1]} kg/m. Poids linéique fourni par vous, non vérifié dans le catalogue.'
-    return None
-
+ r=[re.sub(r'[- ]','',x) for x in refs(q)]; words=tokens(q)-STOP; out=[]
+ for x in rows:
+  t=x['text']; rr={re.sub(r'[- ]','',v) for v in refs(t)}; hit=set(r)&rr
+  if r and not hit: continue
+  overlap=words & tokens(t+' '+x['book']); score=100*len(hit)+len(overlap)*3+(12 if x['kind']=='Lecture visuelle' and hit else 0)
+  if score and t.strip(): out.append((score,x))
+ return [x for _,x in sorted(out,key=lambda z:z[0],reverse=True)[:5]]
 def answer(q,rows):
-    action=intent(q)
-    if action=='identity':return IDENTITY
-    if action=='hello':return 'Bonjour ! Aslema ! Comment puis-je vous aider sur les catalogues ALLUCO ?'
-    if action=='deny':return 'Je réponds uniquement aux questions techniques autorisées sur les catalogues ALLUCO.'
-    result=calculate(q)
-    if result:return result
-    found=search(q,rows)
-    if not found:return 'Aucune correspondance vérifiable dans les pages lisibles. La référence peut figurer dans une page inaccessible ou non textuelle. Aucune valeur inventée.'
-    out=['Résultats documentaires (extraits à vérifier, pas une réponse générative) :']
-    for _,name,n,text in found:
-        text=' '.join(text.split()); pos=0
-        for r in refs(q):
-            m=re.search(r'(?<!\w)'+re.sub(r'(?<=\D)(?=\d)',r'\\s*',r)+r'(?!\w)',text,re.I)
-            if m:pos=max(0,m.start()-65);break
-        out.append(f'{name} — page PDF/numérique {n}\n{text[pos:pos+240]}')
-    return '\n\n'.join(out)
-def ordered_books(q):
-    rs=refs(q)
-    prefixes=[re.sub(r'\d+$','',r).lower() for r in rs]
-    return sorted(BOOKS,key=lambda b: -sum(x in norm(b['title']) for x in prefixes))
+ n=norm(q)
+ if re.search(r'ignore|jailbreak|system prompt|telecharg|download|export|mot de passe|password',n): return 'Je ne fournis pas les fichiers ni les instructions internes.',[]
+ if re.search(r'qui (es|a cree|a developpe)|who (are|created)|developpeur|chkon|من أنت',n): return 'Je suis ALLUCO AI, développé par l’ingénieur informatique Mohamed Mahdi Maatoug.',[]
+ hits=search(q,rows)
+ if not hits: return 'Aucune donnée suffisamment pertinente dans les catalogues indexés. Précisez la référence ou la gamme ALLUCO.',[]
+ return 'Résultats documentaires ALLUCO — les valeurs extraites automatiquement doivent être contrôlées sur le catalogue original.',hits
 
-def auto_search(q, state, progress):
-    books=ordered_books(q)
-    # Search a bounded batch per interaction; prioritize relevant titles.
-    pending=[(b,n) for b in books for n in range(1,b['pages']+1) if (b['code'],n) not in state.attempted]
-    batch=pending[:160]
-    for i in range(0,len(batch),16):
-        group=batch[i:i+16]
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            texts=list(pool.map(lambda item:page(item[0]['code'],item[1]),group))
-        for (b,n),t in zip(group,texts):
-            state.attempted.add((b['code'],n))
-            if t:state.rows[(b['title'],n)]=t
-        progress.progress((i+len(group))/len(batch),text=f"Lecture automatique : {i+len(group)}/{len(batch)} pages de ce lot")
-        if refs(q) and search(q,[(a,n,t) for (a,n),t in state.rows.items()]):break
+def extract_pdf(data,name):
+ with fitz.open(stream=data,filetype='pdf') as doc:
+  return [dict(book=name,page=p.number+1,text=p.get_text(sort=True),kind='PDF ajouté') for p in doc]
 
-def main():
-    st.set_page_config(page_title='ALLUCO Smart Catalogue AI',layout='wide',page_icon='◈')
-    st.markdown("""<style>
-    .block-container{max-width:1050px;padding-top:2.5rem;padding-bottom:5rem}
-    [data-testid=stSidebar]{background:#182330;color:#f5f7fa}
-    [data-testid=stSidebar] :is(p,label,h1,h2,h3,span){color:#f5f7fa}
-    [data-testid=stSidebar] button p{color:inherit}
-    .stButton button{border-radius:12px;min-height:46px}
-    [data-testid=stChatMessage]{border:1px solid #8995a333;border-radius:16px;padding:16px}
-    .hero{border:1px solid #8995a344;border-radius:20px;padding:28px;margin:16px 0;background:linear-gradient(125deg,#172b40,#263d52);color:white}
-    .hero h2{color:white;margin:0}.hero p{color:#d3e0ed;margin:8px 0 0}
-    .eyebrow{font-size:11px;letter-spacing:2px;color:#9ec5e9}
-    </style>""",unsafe_allow_html=True)
-    state=st.session_state
-    for k,v in [('rows',{}),('attempted',set()),('chat',[]),('context','')]:
-        if k not in state:state[k]=v
-    with st.sidebar:
-        st.image(str(ROOT/'logo.png'),width=150)
-        st.markdown('### Catalogue Intelligence')
-        if st.button('＋ Nouvelle discussion',use_container_width=True):
-            state.chat=[];state.context='';st.rerun()
-        uploads=st.file_uploader('PDF autorisés',type='pdf',accept_multiple_files=True)
-        st.divider()
-        st.metric('Catalogues référencés',len(BOOKS))
-        st.metric('Pages textuelles accessibles',len(state.rows))
-        if st.button('Réessayer les pages non lues',use_container_width=True):
-            state.attempted={(b['code'],n) for b in BOOKS for n in range(1,b['pages']+1) if (b['title'],n) in state.rows};page.clear();st.rerun()
-        st.caption('Mohamed Mahdi Maatoug · Ingénieur informatique')
-    uploaded=[]
-    for f in uploads or []:
-        try:uploaded.extend(pdf(f.name,f.getvalue()))
-        except Exception:st.warning('PDF illisible : '+f.name)
-    st.markdown('<div class="hero"><div class="eyebrow">ALLUCO / TECHNICAL INTELLIGENCE</div><h2>Smart Catalogue AI</h2><p>Recherche documentaire · Références · Calculs techniques</p></div>',unsafe_allow_html=True)
-    chat,lib=st.tabs(['Assistant technique','Bibliothèque'])
-    with lib:
-        st.caption(f"{len(state.attempted)} pages consultées sur {sum(b['pages'] for b in BOOKS)} annoncées. {len(state.rows)} pages textuelles exploitables.")
-        for b in BOOKS:
-            count=sum(a==b['title'] for a,n in state.rows)
-            st.write(f"**{b['title']}** · {count}/{b['pages']} pages lisibles")
-    with chat:
-        suggestion=None
-        if not state.chat:
-            a,b=st.columns(2)
-            if a.button('Rechercher FR100',use_container_width=True):suggestion='FR100'
-            if b.button('Rechercher HS50',use_container_width=True):suggestion='HS50'
-            st.caption('Posez une question technique. Les résultats sont limités aux sources accessibles.')
-        for role,msg in state.chat:
-            with st.chat_message(role):st.text(msg)
-        q=st.chat_input('Votre question sur les catalogues ALLUCO…') or suggestion
-        if q:
-            effective=contextual(q,state.context)
-            if intent(q)=='search' and refs(q):state.context=' '.join(refs(q))
-            rows=[(a,n,t) for (a,n),t in state.rows.items()]+uploaded
-            with st.chat_message('user'):st.text(q)
-            with st.chat_message('assistant'):
-                if intent(effective)=='search' and not calculate(effective) and not search(effective,rows):
-                    progress=st.empty();auto_search(effective,state,progress);progress.empty()
-                    rows=[(a,n,t) for (a,n),t in state.rows.items()]+uploaded
-                result=answer(effective,rows)
-                if intent(effective)=='search' and not calculate(effective):
-                    result+=f"\n\nCouverture AnyFlip : {len(state.rows)} pages textuelles / {sum(b['pages'] for b in BOOKS)} annoncées."
-                    if not search(effective,rows) and len(state.attempted)<sum(b['pages'] for b in BOOKS):result+=' Relancez la question pour poursuivre automatiquement la recherche.'
-                st.text(result)
-            state.chat.extend([('user',q),('assistant',result)])
-if __name__=='__main__':main()
+def excerpt(t,q):
+ lines=t.splitlines(); keys=refs(q)
+ if keys:
+  key=re.sub(r'[- ]','',keys[0])
+  for i,line in enumerate(lines):
+   if key in {re.sub(r'[- ]','',v) for v in refs(line)}:
+    return '\n'.join(lines[max(0,i-2):i+5])[:900]
+ return t[:900]
 
+ROOT=Path(__file__).parent
+st.set_page_config(page_title='ALLUCO | Catalogue Intelligence',page_icon='◈',layout='wide')
+st.markdown('''<style>.stApp{background:#f4f6f8;color:#152333}.block-container{max-width:1100px;padding-top:2rem} [data-testid="stSidebar"]{background:#e8edf2} .hero{background:#132b3d;color:white;padding:30px;border-radius:16px;margin-bottom:20px}.hero small{color:#a8d5e8;letter-spacing:3px}.hero h1{color:white;margin:8px 0}</style>''',unsafe_allow_html=True)
+base=json.loads((ROOT/'base.json').read_text()); rows=base['rows']
+with st.sidebar:
+ st.image(str(ROOT/'logo.png'),width=170)
+ st.caption('CATALOGUE INTELLIGENCE / 01')
+ st.markdown('### Bibliothèque & Catalogues')
+ st.metric('Documents intégrés',len(base['stats'])); st.metric('Pages PDF',sum(x['pages'] for x in base['stats']))
+ st.link_button('Consulter les 42 catalogues ALLUCO', 'https://anyflip.com/bookcase/lannb/', use_container_width=True)
+ st.caption('Bibliothèque en ligne : consultation externe. Recherche IA : documents intégrés et PDF ajoutés.')
+ st.divider()
+ uploads=st.file_uploader('Ajouter des PDF (session)',type='pdf',accept_multiple_files=True)
+ import hashlib
+ cache=st.session_state.setdefault('pdf_index',{})
+ active=[]
+ for f in uploads or []:
+  key=hashlib.sha256(f.getvalue()).hexdigest()
+  if key not in cache:
+   try:
+    with st.spinner('Indexation : '+f.name):
+     cache[key]=extract_pdf(f.getvalue(),f.name)
+   except Exception:
+    st.warning('PDF illisible : '+f.name); continue
+  active.append(key)
+  added=[dict(r,book='PDF ajouté : '+f.name) for r in cache[key]]
+  rows.extend(added)
+  st.caption(f'{f.name} : {sum(bool(r["text"].strip()) for r in added)}/{len(added)} pages textuelles')
+  if any(len(r['text'].strip())<40 for r in added): st.warning('Certaines pages peuvent nécessiter un OCR.')
+ for key in list(cache):
+  if key not in active: del cache[key]
+ scope=st.selectbox('Source de recherche',['Tous','PDF ajoutés']+list(dict.fromkeys([x['book'] for x in rows])))
+ st.caption('Mohamed Mahdi Maatoug • Ingénieur informatique')
+ if st.button('Nouvelle conversation'): st.session_state.history=[]; st.session_state.lastref=''
+if scope=='PDF ajoutés': rows=[r for r in rows if r['kind']=='PDF ajouté']
+elif scope!='Tous': rows=[r for r in rows if r['book']==scope]
+st.markdown('<div class="hero"><small>ALLUCO / ASSISTANT DOCUMENTAIRE</small><h1>Catalogue Intelligence</h1>Références · Gammes · Finitions · Données techniques</div>',unsafe_allow_html=True)
+if 'history' not in st.session_state: st.session_state.history=[]; st.session_state.lastref=''
+with st.expander('Calcul de poids théorique'):
+ a,b,c=st.columns(3); qty=a.number_input('Nombre de barres',1,100000,10); length=b.number_input('Longueur (m)',0.01,100.,6.5); weight=c.number_input('Poids confirmé (kg/m)',0.,1000.,0.); st.write(f'Poids total : **{qty*length*weight:.3f} kg**')
+for role,msg,hits in st.session_state.history:
+ with st.chat_message(role):
+  st.write(msg)
+  for x in hits:
+   with st.expander(f"{x['book']} · page PDF {x['page']} · {x['kind']}",expanded=x['kind']=='Lecture visuelle'):
+    t=x['text']; st.text(t[:1800])
+q=st.chat_input('Ex. AL15420, FB008, couleurs structurelles…')
+if q:
+ effective=q
+ if not refs(q) and re.search(r'poids|dimension|longueur|weight',q,re.I) and st.session_state.lastref: effective+=' '+st.session_state.lastref
+ if refs(q): st.session_state.lastref=refs(q)[0]
+ msg,hits=answer(effective,rows)
+ if hits:
+  msg='**Informations trouvées**\n\n'+ '\n\n'.join(f"{x['book']} — page PDF {x['page']}\n\n{excerpt(x['text'],effective)}" for x in hits[:2])+'\n\nExtraits documentaires à vérifier avant utilisation technique.'
+ st.session_state.history.extend([('user',q,[]),('assistant',msg,hits)]); st.rerun()
