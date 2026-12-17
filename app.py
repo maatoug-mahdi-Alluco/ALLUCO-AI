@@ -69,7 +69,7 @@ def answer(q,rows):
    if r['kind']=='Lecture visuelle' and matches(r['text'],key):
     t=r['text'].strip()
     if re.search(r'poids|weight',n) and not re.search(r'kg\s*/',t,re.I): return 'Poids non confirmé.',[]
-    if 'dimension' in n: return 'Dimensions non confirmées.',[]
+    if 'dimension' in n and 'Dimensions' not in t: return 'Dimensions non confirmées.',[]
     return t,[r]
   for r in hits:
    for line in r['text'].splitlines():
@@ -104,14 +104,19 @@ st.set_page_config(page_title='ALLUCO | Catalogue Intelligence',page_icon='◈',
 st.markdown('''<style>
 .block-container{max-width:920px;padding-top:2rem} [data-testid="stSidebar"]{border-right:1px solid #cbd5e155} .hero{background:#102638;color:#fff;padding:26px 30px;border-radius:14px;margin-bottom:22px}.hero small{color:#9bc8db;letter-spacing:2px;font-size:11px}.hero h1{color:white;margin:8px 0;font-size:32px}.hero p{color:#c8d8e2;margin:0;font-size:14px}[data-testid="stChatMessage"]{border:1px solid #94a3b833;border-radius:12px;padding:14px 18px} [data-testid="stMetricValue"]{font-size:24px}
 </style>''',unsafe_allow_html=True)
-base=json.loads((ROOT/'base.json').read_text(encoding='utf-8')); rows=list(base['rows'])
+@st.cache_data
+def load_base(): return json.loads((ROOT/'base.json').read_text(encoding='utf-8'))
+base=load_base(); rows=list(base['rows'])
 with st.sidebar:
- st.image(str(ROOT/'logo.png'),width=170)
+ if (ROOT/'logo.png').exists(): st.image(str(ROOT/'logo.png'),width=170)
+ else: st.title('ALLUCO')
  st.caption('CATALOGUE INTELLIGENCE')
  st.markdown('### Bibliothèque & Catalogues')
  st.metric('Documents intégrés',len(base['stats'])); st.metric('Pages PDF',sum(x['pages'] for x in base['stats']))
  st.link_button('Consulter les 42 catalogues ALLUCO', 'https://anyflip.com/bookcase/lannb/', use_container_width=True)
- st.caption('42 catalogues en ligne · Recherche dans les documents indexés.')
+ st.caption('42 catalogues en ligne · 21 PDF indexés.')
+ with st.expander('Bibliothèque complète'):
+  for item in base.get('library',[]): st.markdown(f"[{item['title']}]({item['url']})")
  st.divider()
  uploads=st.file_uploader('Ajouter des PDF (session)',type='pdf',accept_multiple_files=True)
  import hashlib
@@ -133,7 +138,7 @@ with st.sidebar:
  for key in list(cache):
   if key not in active: del cache[key]
  scope=st.selectbox('Source de recherche',['Tous','PDF ajoutés']+list(dict.fromkeys([x['book'] for x in rows])),key='source_v5')
- st.caption(f'Version 7.0 · {len(rows)} entrées disponibles')
+ st.caption(f'Version 8.0 · {len(rows)} entrées disponibles')
  st.caption('Mohamed Mahdi Maatoug • Ingénieur informatique')
  if st.button('Nouvelle conversation'): st.session_state.history=[]; st.session_state.lastref=''
 if scope=='PDF ajoutés': rows=[r for r in rows if r['kind']=='PDF ajouté']
@@ -145,6 +150,9 @@ with st.expander('Calcul de poids théorique'):
 for role,msg,hits in st.session_state.history:
  with st.chat_message(role):
   st.write(msg)
+  if hits:
+   with st.expander('Plus de détails'):
+    for r in hits[:3]: st.text(excerpt(r['text'],msg))
   for x in list({(r['book'],r['page']):r for r in hits}.values())[:3]:
    st.caption(f"Source : {x['book']} · Page PDF {x['page']}")
 q=st.chat_input('Ex. AL15420, FB008, couleurs structurelles…')
