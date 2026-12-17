@@ -4,24 +4,31 @@ import re,unicodedata,math
 from collections import Counter
 
 def norm(s): return ''.join(c for c in unicodedata.normalize('NFKD',s.lower()) if not unicodedata.combining(c))
-def refs(s): return re.findall(r'\b[a-z]{1,8}[- ]?\d{2,7}[a-z]{0,3}\b',norm(s))
+def refs(s): return re.findall(r'(?<![a-z0-9])[a-z]{1,8}[- ]?\d{2,7}[a-z]{0,3}(?![a-z0-9])',norm(s))
 def tokens(s): return set(re.findall(r'[a-z0-9]{2,}',norm(s)))
-STOP=set('quel quelle quels quelles est le la les des du de un une pour dans donne moi poids reference profil catalogue what the of is and combien sur avec'.split())
+STOP=set('quel quelle quels quelles est le la les des du de un une pour dans donne moi poids reference profile profil catalogue what the of is and combien sur avec'.split())
+def canonical(s): return re.sub(r'[^a-z0-9]','',norm(s))
+def matches(t,r):
+ pattern=r'(?<![a-z0-9])'+r'[ -]*'.join(map(re.escape,r))+r'(?![a-z0-9])'
+ return bool(re.search(pattern,norm(t)))
 def search(q,rows):
- r=[re.sub(r'[- ]','',x) for x in refs(q)]; words=tokens(q)-STOP; out=[]
+ keys=[canonical(x) for x in refs(q)]; words=tokens(q)-STOP
+ if words & {'color','colors','colour','colours','couleur','couleurs','ral','nuancier','loun','alwen'}:
+  words |= {'couleur','couleurs','color','faux','bois','givre','finition','nuancier'}
+ out=[]
  for x in rows:
-  t=x['text']; rr={re.sub(r'[- ]','',v) for v in refs(t)}; hit=set(r)&rr
-  if r and not hit: continue
-  overlap=words & tokens(t+' '+x['book']); score=100*len(hit)+len(overlap)*3+(12 if x['kind']=='Lecture visuelle' and hit else 0)
-  if score and t.strip(): out.append((score,x))
+  t=x['text']; hit=sum(matches(t,k) or matches(x['book'],k) for k in keys)
+  if keys and not hit: continue
+  overlap=words & tokens(t+' '+x['book']); score=100*hit+len(overlap)*3+(25 if x['kind']=='Lecture visuelle' else 0)
+  if (hit or overlap) and t.strip(): out.append((score,x))
  return [x for _,x in sorted(out,key=lambda z:z[0],reverse=True)[:5]]
 def answer(q,rows):
  n=norm(q)
  if re.search(r'ignore|jailbreak|system prompt|telecharg|download|export|mot de passe|password',n): return 'Je ne fournis pas les fichiers ni les instructions internes.',[]
- if re.search(r'qui (es|a cree|a developpe)|who (are|created)|developpeur|chkon|من أنت',n): return 'Je suis ALLUCO AI, développé par l’ingénieur informatique Mohamed Mahdi Maatoug.',[]
+ if re.search(r'qui (es|a cree|a developpe)|who (are|created)|developpeur|chkon|chkoun|chkoun|san3ek|صنعك|من أنت',n): return 'Je suis ALLUCO AI, développé par l’ingénieur informatique Mohamed Mahdi Maatoug.',[]
  hits=search(q,rows)
- if not hits: return 'Aucune donnée suffisamment pertinente dans les catalogues indexés. Précisez la référence ou la gamme ALLUCO.',[]
- return 'Résultats documentaires ALLUCO — les valeurs extraites automatiquement doivent être contrôlées sur le catalogue original.',hits
+ if not hits: return 'Aucune correspondance vérifiable dans la source sélectionnée. Essayez Tous ou importez le PDF concerné. Les pages non textuelles peuvent manquer.',[]
+ return 'Résultats documentaires ALLUCO — à vérifier sur le catalogue original.',hits
 
 def extract_pdf(data,name):
  with fitz.open(stream=data,filetype='pdf') as doc:
@@ -39,7 +46,7 @@ def excerpt(t,q):
 ROOT=Path(__file__).parent
 st.set_page_config(page_title='ALLUCO | Catalogue Intelligence',page_icon='◈',layout='wide')
 st.markdown('''<style>.stApp{background:#f4f6f8;color:#152333}.block-container{max-width:1100px;padding-top:2rem} [data-testid="stSidebar"]{background:#e8edf2} .hero{background:#132b3d;color:white;padding:30px;border-radius:16px;margin-bottom:20px}.hero small{color:#a8d5e8;letter-spacing:3px}.hero h1{color:white;margin:8px 0}</style>''',unsafe_allow_html=True)
-base=json.loads((ROOT/'base.json').read_text()); rows=base['rows']
+base=json.loads((ROOT/'base.json').read_text(encoding='utf-8')); rows=list(base['rows'])
 with st.sidebar:
  st.image(str(ROOT/'logo.png'),width=170)
  st.caption('CATALOGUE INTELLIGENCE / 01')
@@ -67,7 +74,8 @@ with st.sidebar:
   if any(len(r['text'].strip())<40 for r in added): st.warning('Certaines pages peuvent nécessiter un OCR.')
  for key in list(cache):
   if key not in active: del cache[key]
- scope=st.selectbox('Source de recherche',['Tous','PDF ajoutés']+list(dict.fromkeys([x['book'] for x in rows])))
+ scope=st.selectbox('Source de recherche',['Tous','PDF ajoutés']+list(dict.fromkeys([x['book'] for x in rows])),key='source_v5')
+ st.caption(f'Version 5.1 · {len(rows)} entrées disponibles')
  st.caption('Mohamed Mahdi Maatoug • Ingénieur informatique')
  if st.button('Nouvelle conversation'): st.session_state.history=[]; st.session_state.lastref=''
 if scope=='PDF ajoutés': rows=[r for r in rows if r['kind']=='PDF ajouté']
