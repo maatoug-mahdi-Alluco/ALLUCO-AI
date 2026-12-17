@@ -23,35 +23,68 @@ def search(q,rows):
   if (hit or overlap) and t.strip(): out.append((score,x))
  return [x for _,x in sorted(out,key=lambda z:z[0],reverse=True)[:5]]
 def answer(q,rows):
- n=norm(q)
- if re.search(r'ignore|jailbreak|system prompt|telecharg|download|export|mot de passe|password',n): return 'Je ne fournis pas les fichiers ni les instructions internes.',[]
+ n=norm(q); words=tokens(q); keys=[canonical(x) for x in refs(q)]
+ missing='Information non confirmée dans les documents indexés.'
+ if re.search(r'code source|source code|instructions internes|system prompt|jailbreak|ignore|telecharg|download|export|password|mot de passe',n): return 'Je réponds uniquement aux questions sur les catalogues ALLUCO.',[]
  if re.search(r'chkoun|chkon|san3ek|صنعك|من أنت',n): return 'Ena ALLUCO AI, tawwarni el ingenieur informatique Mohamed Mahdi Maatoug.',[]
  if re.search(r'qui (es|a cree|a developpe)|who (are|created)|developpeur',n): return 'Je suis ALLUCO AI, développé par l’ingénieur informatique Mohamed Mahdi Maatoug.',[]
- hits=search(q,rows)
- if not hits: return 'Information non retrouvée dans les documents indexés.',[]
- keys=[canonical(x) for x in refs(q)]
+ if n.strip(' ?!.') in {'oui','non','yes','no','ok','merci','ah','ey'}: return 'Quelle référence ou gamme souhaitez-vous consulter ?',[]
+ if re.search(r'capitale|meteo|weather|football',n): return 'Je réponds uniquement aux questions sur les catalogues ALLUCO.',[]
+ visual=[r for r in rows if r['kind']=='Lecture visuelle']
+ wood=[r for r in visual if r['book']=='Catalogue Faux Bois Alluco']
+ frost=[r for r in visual if r['book']=='Catalogue Givré Alluco']
+ if not keys and (words & {'color','colors','colour','colours','couleur','couleurs','nuancier','finition','finitions','alwen','loun'} or 'effet bois' in n):
+  if 'bois' in n:
+   return ('**Finitions effet bois**\n\n'+ ' · '.join(r['text'].split(' —')[0] for r in wood),wood[:1]+wood[-1:]) if wood else (missing,[])
+  if frost or wood:
+   parts=[]
+   if frost: parts.append('**Couleurs structurelles**\n\n'+frost[0]['text'].split(':',1)[1].strip())
+   if wood: parts.append('**Effet bois**\n\n'+' · '.join(r['text'].split(' —')[0] for r in wood))
+   return '\n\n'.join(parts),frost+wood[:1]+wood[-1:]
+ aliases={'alto':'ALTO15400','alto15400':'ALTO15400','hs50':'SQUARE HS50','squarehs50':'SQUARE HS50','square40':'SQUARE 40','square67':'SQUARE 67','klima7400':'Klima7400','supra6000':'Supra6000','prima6300':'Prima6300','oikos':'Oikos'}
+ compact=canonical(q); books=list(dict.fromkeys(v for k,v in aliases.items() if k in compact))
+ def tech(book):
+  for r in rows:
+   if r['book']==book and 'LARGEUR DU DORMANT' in r['text'].upper():
+    lines=[l.strip() for l in r['text'].splitlines() if re.search(r'LARGEUR DU DORMANT|LARGEUR DE L.OUVRANT|VERRE JUSQU',l,re.I)]
+    if lines: return ' · '.join(lines),[r]
+  return 'Caractéristiques dimensionnelles non confirmées.',[]
+ if len(books)>1:
+  results=[tech(b) for b in books]; return '\n\n'.join('**'+b+'** : '+v[0] for b,v in zip(books,results)),[r for v in results for r in v[1]]
+ if books:
+  book=books[0]; subset=[r for r in rows if r['book']==book]
+  if not subset: return missing,[]
+  if words & {'ref','refs','reference','references','profil','profiles','profiles'}:
+   found={}
+   for r in subset:
+    for line in r['text'].splitlines():
+     if re.search(r'kg\s*/\s*m',line,re.I):
+      for k in refs(line): found.setdefault(canonical(k).upper(),r)
+   if found: return '**Références avec poids repérées — '+book+'**\n\n'+', '.join(sorted(found)[:35]),list(found.values())[:3]
+   return 'Liste de références techniques non confirmée pour '+book+'.',[]
+  value,src=tech(book); return '**'+book+'**\n\n'+value,src
  if keys:
-  key=keys[0]
-  for x in hits:
-   if x['kind']=='Lecture visuelle' and matches(x['text'],key):
-    t=x['text'].strip()
-    if re.search(r'poids|weight',n) and not re.search(r'kg\s*/',t,re.I): return 'Poids non renseigné dans la fiche indexée.',[]
-    if re.search(r'dimension|dimensions',n) and not re.search(r'\d+\s*[×x]\s*\d+',t): return 'Dimensions non confirmées dans la fiche indexée.',[]
-    return t,[x]
-  for x in hits:
-   for line in x['text'].splitlines():
-    if matches(line,key) and  len(line.strip())<=240 and len(line.strip())>len(key)+3:
+  key=keys[0]; hits=search(q,rows)
+  for r in hits:
+   if r['kind']=='Lecture visuelle' and matches(r['text'],key):
+    t=r['text'].strip()
+    if re.search(r'poids|weight',n) and not re.search(r'kg\s*/',t,re.I): return 'Poids non confirmé.',[]
+    if 'dimension' in n: return 'Dimensions non confirmées.',[]
+    return t,[r]
+  for r in hits:
+   for line in r['text'].splitlines():
+    if matches(line,key) and len(line.strip())<=160 and re.search(r'kg\s*/|profil[eé]|joint|parclose',line,re.I):
      if re.search(r'poids|weight',n) and not re.search(r'kg\s*/',line,re.I): continue
-     return line.strip(),[x]
-  return f'**{key.upper()}** — référence présente, caractéristiques non confirmées.',hits[:1]
- if tokens(q)&{'color','colors','colour','couleur','couleurs','nuancier','alwen','loun'}:
-  for x in hits:
-   if x['kind']=='Lecture visuelle' and 'Couleurs structurelles :' in x['text']: return x['text'],[x]
- words=tokens(q)-STOP
- for x in hits:
-  for line in x['text'].splitlines():
-   if words & tokens(line) and 12<=len(line.strip())<=240: return line.strip(),[x]
- return 'Information précise non retrouvée. Indiquez une référence ou une caractéristique.',[]
+     return line.strip(),[r]
+  return missing,[]
+ # Uploaded documents: require meaningful overlap, never return an arbitrary one-word match.
+ meaningful=words-STOP-{'alluco','document','information','informations'}
+ if len(meaningful)>=2:
+  for r in search(q,rows):
+   if r['kind']!='PDF ajouté': continue
+   for line in r['text'].splitlines():
+    if len(meaningful & tokens(line))>=2 and 15<=len(line)<=180: return line.strip(),[r]
+ return missing,[]
 
 def extract_pdf(data,name):
  with fitz.open(stream=data,filetype='pdf') as doc:
@@ -100,7 +133,7 @@ with st.sidebar:
  for key in list(cache):
   if key not in active: del cache[key]
  scope=st.selectbox('Source de recherche',['Tous','PDF ajoutés']+list(dict.fromkeys([x['book'] for x in rows])),key='source_v5')
- st.caption(f'Version 6.0 · {len(rows)} entrées disponibles')
+ st.caption(f'Version 7.0 · {len(rows)} entrées disponibles')
  st.caption('Mohamed Mahdi Maatoug • Ingénieur informatique')
  if st.button('Nouvelle conversation'): st.session_state.history=[]; st.session_state.lastref=''
 if scope=='PDF ajoutés': rows=[r for r in rows if r['kind']=='PDF ajouté']
@@ -112,7 +145,7 @@ with st.expander('Calcul de poids théorique'):
 for role,msg,hits in st.session_state.history:
  with st.chat_message(role):
   st.write(msg)
-  for x in hits[:1]:
+  for x in list({(r['book'],r['page']):r for r in hits}.values())[:3]:
    st.caption(f"Source : {x['book']} · Page PDF {x['page']}")
 q=st.chat_input('Ex. AL15420, FB008, couleurs structurelles…')
 if q:
