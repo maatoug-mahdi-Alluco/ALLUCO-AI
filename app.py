@@ -1,4 +1,4 @@
-import re, json, os, hmac, hashlib, unicodedata
+import re, json, unicodedata, html
 from pathlib import Path
 from concurrent.futures import ThreadPoolExecutor
 import requests
@@ -33,9 +33,15 @@ def page(code,n):
                 data.extend(chunk)
                 if len(data)>2000000:return ''
         soup=BeautifulSoup(data,'html.parser')
-        return ' '.join(x.get_text(' ',strip=True) for x in soup.select('.text-container,.page-text,#page-text'))
+        for selector in ('#page-text,.page-text,.text-container', '#content .text', '#content .page-content', '#content'):
+            nodes=soup.select(selector)
+            if nodes:
+                for node in nodes:
+                    for junk in node.select('script,style,nav,header,footer,a,button'): junk.decompose()
+                text=' '.join(dict.fromkeys(node.get_text(' ',strip=True) for node in nodes)).strip()
+                if len(text)>20:return text
+        return '' 
     except requests.RequestException:return ''
-@st.cache_data(ttl=3600,max_entries=16,show_spinner=False)
 def pdf(name,data):
     with pymupdf.open(stream=data,filetype='pdf') as doc:
         if doc.needs_pass: raise ValueError('PDF protégé')
@@ -72,7 +78,7 @@ def answer(q,rows):
     result=calculate(q)
     if result:return result
     found=search(q,rows)
-    if not found:return 'Aucune donnée pertinente dans les pages indexées. Indexez le catalogue concerné ou importez un PDF autorisé. Aucune valeur inventée.'
+    if not found:return 'Aucune correspondance vérifiable dans les pages lisibles. La référence peut figurer dans une page inaccessible ou non textuelle. Aucune valeur inventée.'
     out=['Résultats documentaires (extraits à vérifier, pas une réponse générative) :']
     for _,name,n,text in found:
         text=' '.join(text.split()); pos=0
@@ -81,51 +87,89 @@ def answer(q,rows):
             if m:pos=max(0,m.start()-65);break
         out.append(f'{name} — page PDF/numérique {n}\n{text[pos:pos+240]}')
     return '\n\n'.join(out)
+def ordered_books(q):
+    rs=refs(q)
+    prefixes=[re.sub(r'\d+$','',r).lower() for r in rs]
+    return sorted(BOOKS,key=lambda b: -sum(x in norm(b['title']) for x in prefixes))
+
+def auto_search(q, state, progress):
+    books=ordered_books(q)
+    # Search a bounded batch per interaction; prioritize relevant titles.
+    pending=[(b,n) for b in books for n in range(1,b['pages']+1) if (b['code'],n) not in state.attempted]
+    batch=pending[:160]
+    for i in range(0,len(batch),16):
+        group=batch[i:i+16]
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            texts=list(pool.map(lambda item:page(item[0]['code'],item[1]),group))
+        for (b,n),t in zip(group,texts):
+            state.attempted.add((b['code'],n))
+            if t:state.rows[(b['title'],n)]=t
+        progress.progress((i+len(group))/len(batch),text=f"Lecture automatique : {i+len(group)}/{len(batch)} pages de ce lot")
+        if refs(q) and search(q,[(a,n,t) for (a,n),t in state.rows.items()]):break
+
 def main():
-    st.set_page_config(page_title='ALLUCO AI',layout='wide')
-    st.markdown('<style>.block-container{max-width:1000px;padding-top:2rem}.stButton button{border-radius:10px}</style>',unsafe_allow_html=True)
-    a,b=st.columns([1,5]);a.image(str(ROOT/'logo.png'),width=110);b.title('ALLUCO AI');b.caption('TECHNICAL INTELLIGENCE | Mohamed Mahdi Maatoug')
-    for k,v in [('rows',{}),('memo',{}),('chat',[]),('context','')]:
-        if k not in st.session_state:st.session_state[k]=v
+    st.set_page_config(page_title='ALLUCO Smart Catalogue AI',layout='wide',page_icon='◈')
+    st.markdown("""<style>
+    .block-container{max-width:1050px;padding-top:2.5rem;padding-bottom:5rem}
+    [data-testid=stSidebar]{background:#182330;color:#f5f7fa}
+    [data-testid=stSidebar] :is(p,label,h1,h2,h3,span){color:#f5f7fa}
+    [data-testid=stSidebar] button p{color:inherit}
+    .stButton button{border-radius:12px;min-height:46px}
+    [data-testid=stChatMessage]{border:1px solid #8995a333;border-radius:16px;padding:16px}
+    .hero{border:1px solid #8995a344;border-radius:20px;padding:28px;margin:16px 0;background:linear-gradient(125deg,#172b40,#263d52);color:white}
+    .hero h2{color:white;margin:0}.hero p{color:#d3e0ed;margin:8px 0 0}
+    .eyebrow{font-size:11px;letter-spacing:2px;color:#9ec5e9}
+    </style>""",unsafe_allow_html=True)
+    state=st.session_state
+    for k,v in [('rows',{}),('attempted',set()),('chat',[]),('context','')]:
+        if k not in state:state[k]=v
     with st.sidebar:
-        st.caption('Sans API IA externe • mémoire de session')
-        uploads=st.file_uploader('PDF ALLUCO autorisés',type='pdf',accept_multiple_files=True)
-        if st.button('Nouvelle conversation'):st.session_state.chat=[];st.session_state.context='';st.rerun()
-    rows=[(name,n,t) for (name,n),t in st.session_state.rows.items()]
+        st.image(str(ROOT/'logo.png'),width=150)
+        st.markdown('### Catalogue Intelligence')
+        if st.button('＋ Nouvelle discussion',use_container_width=True):
+            state.chat=[];state.context='';st.rerun()
+        uploads=st.file_uploader('PDF autorisés',type='pdf',accept_multiple_files=True)
+        st.divider()
+        st.metric('Catalogues référencés',len(BOOKS))
+        st.metric('Pages textuelles accessibles',len(state.rows))
+        if st.button('Réessayer les pages non lues',use_container_width=True):
+            state.attempted={(b['code'],n) for b in BOOKS for n in range(1,b['pages']+1) if (b['title'],n) in state.rows};page.clear();st.rerun()
+        st.caption('Mohamed Mahdi Maatoug · Ingénieur informatique')
+    uploaded=[]
     for f in uploads or []:
-        try:rows.extend(pdf(f.name,f.getvalue()))
+        try:uploaded.extend(pdf(f.name,f.getvalue()))
         except Exception:st.warning('PDF illisible : '+f.name)
-    chat,lib=st.tabs(['Assistant','Bibliothèque'])
+    st.markdown('<div class="hero"><div class="eyebrow">ALLUCO / TECHNICAL INTELLIGENCE</div><h2>Smart Catalogue AI</h2><p>Recherche documentaire · Références · Calculs techniques</p></div>',unsafe_allow_html=True)
+    chat,lib=st.tabs(['Assistant technique','Bibliothèque'])
     with lib:
-        st.metric('Catalogues référencés',len(BOOKS));st.metric('Pages avec texte',sum(bool(t.strip()) for _,_,t in rows))
-        book=st.selectbox('Catalogue',BOOKS,format_func=lambda b:b['title'])
-        start=st.number_input('Première page',1,book['pages'],1,key='s'+book['code']);end=st.number_input('Dernière page',int(start),book['pages'],min(int(start)+19,book['pages']),key='e'+book['code'])
-        if st.button('Indexer'):
-            if end-start>=50:st.warning('Maximum 50 pages par lot.')
-            else:
-                ns=list(range(int(start),int(end)+1))
-                with st.spinner('Lecture des pages accessibles…'):
-                    with ThreadPoolExecutor(max_workers=5) as pool: texts=list(pool.map(lambda n:page(book['code'],n),ns))
-                for n,t in zip(ns,texts):
-                    if t:st.session_state.rows[(book['title'],n)]=t
-                st.session_state.memo.clear()
-                st.write(f'{sum(bool(t) for t in texts)} / {len(ns)} pages lisibles.');st.caption('Les nouvelles pages seront disponibles à la prochaine interaction.')
-        for b in BOOKS:st.caption(f"{b['title']} — {b['pages']} pages annoncées")
+        st.caption(f"{len(state.attempted)} pages consultées sur {sum(b['pages'] for b in BOOKS)} annoncées. {len(state.rows)} pages textuelles exploitables.")
+        for b in BOOKS:
+            count=sum(a==b['title'] for a,n in state.rows)
+            st.write(f"**{b['title']}** · {count}/{b['pages']} pages lisibles")
     with chat:
-        for role,msg in st.session_state.chat:
+        suggestion=None
+        if not state.chat:
+            a,b=st.columns(2)
+            if a.button('Rechercher FR100',use_container_width=True):suggestion='FR100'
+            if b.button('Rechercher HS50',use_container_width=True):suggestion='HS50'
+            st.caption('Posez une question technique. Les résultats sont limités aux sources accessibles.')
+        for role,msg in state.chat:
             with st.chat_message(role):st.text(msg)
-        q=st.chat_input('Votre question technique')
+        q=st.chat_input('Votre question sur les catalogues ALLUCO…') or suggestion
         if q:
-            effective=contextual(q,st.session_state.context) if intent(q)!='deny' else q
-            if intent(q)=='search' and refs(q):st.session_state.context=' '.join(refs(q))
-            key=(norm(effective).strip(),hashlib.sha256(repr(rows).encode()).hexdigest())
-            memo=st.session_state.memo; hit=key in memo
-            result=memo[key] if hit else answer(effective,rows)
-            if len(memo)>=200:memo.clear()
-            memo[key]=result
-            st.session_state.chat.extend([('user',q),('assistant',result)])
+            effective=contextual(q,state.context)
+            if intent(q)=='search' and refs(q):state.context=' '.join(refs(q))
+            rows=[(a,n,t) for (a,n),t in state.rows.items()]+uploaded
             with st.chat_message('user'):st.text(q)
             with st.chat_message('assistant'):
-                if hit:st.caption('Réponse depuis la mémoire')
+                if intent(effective)=='search' and not calculate(effective) and not search(effective,rows):
+                    progress=st.empty();auto_search(effective,state,progress);progress.empty()
+                    rows=[(a,n,t) for (a,n),t in state.rows.items()]+uploaded
+                result=answer(effective,rows)
+                if intent(effective)=='search' and not calculate(effective):
+                    result+=f"\n\nCouverture AnyFlip : {len(state.rows)} pages textuelles / {sum(b['pages'] for b in BOOKS)} annoncées."
+                    if not search(effective,rows) and len(state.attempted)<sum(b['pages'] for b in BOOKS):result+=' Relancez la question pour poursuivre automatiquement la recherche.'
                 st.text(result)
+            state.chat.extend([('user',q),('assistant',result)])
 if __name__=='__main__':main()
+
