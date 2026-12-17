@@ -25,10 +25,33 @@ def search(q,rows):
 def answer(q,rows):
  n=norm(q)
  if re.search(r'ignore|jailbreak|system prompt|telecharg|download|export|mot de passe|password',n): return 'Je ne fournis pas les fichiers ni les instructions internes.',[]
- if re.search(r'qui (es|a cree|a developpe)|who (are|created)|developpeur|chkon|chkoun|chkoun|san3ek|صنعك|من أنت',n): return 'Je suis ALLUCO AI, développé par l’ingénieur informatique Mohamed Mahdi Maatoug.',[]
+ if re.search(r'chkoun|chkon|san3ek|صنعك|من أنت',n): return 'Ena ALLUCO AI, tawwarni el ingenieur informatique Mohamed Mahdi Maatoug.',[]
+ if re.search(r'qui (es|a cree|a developpe)|who (are|created)|developpeur',n): return 'Je suis ALLUCO AI, développé par l’ingénieur informatique Mohamed Mahdi Maatoug.',[]
  hits=search(q,rows)
- if not hits: return 'Aucune correspondance vérifiable dans la source sélectionnée. Essayez Tous ou importez le PDF concerné. Les pages non textuelles peuvent manquer.',[]
- return 'Résultats documentaires ALLUCO — à vérifier sur le catalogue original.',hits
+ if not hits: return 'Information non retrouvée dans les documents indexés.',[]
+ keys=[canonical(x) for x in refs(q)]
+ if keys:
+  key=keys[0]
+  for x in hits:
+   if x['kind']=='Lecture visuelle' and matches(x['text'],key):
+    t=x['text'].strip()
+    if re.search(r'poids|weight',n) and not re.search(r'kg\s*/',t,re.I): return 'Poids non renseigné dans la fiche indexée.',[]
+    if re.search(r'dimension|dimensions',n) and not re.search(r'\d+\s*[×x]\s*\d+',t): return 'Dimensions non confirmées dans la fiche indexée.',[]
+    return t,[x]
+  for x in hits:
+   for line in x['text'].splitlines():
+    if matches(line,key) and  len(line.strip())<=240 and len(line.strip())>len(key)+3:
+     if re.search(r'poids|weight',n) and not re.search(r'kg\s*/',line,re.I): continue
+     return line.strip(),[x]
+  return f'**{key.upper()}** — référence présente, caractéristiques non confirmées.',hits[:1]
+ if tokens(q)&{'color','colors','colour','couleur','couleurs','nuancier','alwen','loun'}:
+  for x in hits:
+   if x['kind']=='Lecture visuelle' and 'Couleurs structurelles :' in x['text']: return x['text'],[x]
+ words=tokens(q)-STOP
+ for x in hits:
+  for line in x['text'].splitlines():
+   if words & tokens(line) and 12<=len(line.strip())<=240: return line.strip(),[x]
+ return 'Information précise non retrouvée. Indiquez une référence ou une caractéristique.',[]
 
 def extract_pdf(data,name):
  with fitz.open(stream=data,filetype='pdf') as doc:
@@ -45,15 +68,17 @@ def excerpt(t,q):
 
 ROOT=Path(__file__).parent
 st.set_page_config(page_title='ALLUCO | Catalogue Intelligence',page_icon='◈',layout='wide')
-st.markdown('''<style>.stApp{background:#f4f6f8;color:#152333}.block-container{max-width:1100px;padding-top:2rem} [data-testid="stSidebar"]{background:#e8edf2} .hero{background:#132b3d;color:white;padding:30px;border-radius:16px;margin-bottom:20px}.hero small{color:#a8d5e8;letter-spacing:3px}.hero h1{color:white;margin:8px 0}</style>''',unsafe_allow_html=True)
+st.markdown('''<style>
+.block-container{max-width:920px;padding-top:2rem} [data-testid="stSidebar"]{border-right:1px solid #cbd5e155} .hero{background:#102638;color:#fff;padding:26px 30px;border-radius:14px;margin-bottom:22px}.hero small{color:#9bc8db;letter-spacing:2px;font-size:11px}.hero h1{color:white;margin:8px 0;font-size:32px}.hero p{color:#c8d8e2;margin:0;font-size:14px}[data-testid="stChatMessage"]{border:1px solid #94a3b833;border-radius:12px;padding:14px 18px} [data-testid="stMetricValue"]{font-size:24px}
+</style>''',unsafe_allow_html=True)
 base=json.loads((ROOT/'base.json').read_text(encoding='utf-8')); rows=list(base['rows'])
 with st.sidebar:
  st.image(str(ROOT/'logo.png'),width=170)
- st.caption('CATALOGUE INTELLIGENCE / 01')
+ st.caption('CATALOGUE INTELLIGENCE')
  st.markdown('### Bibliothèque & Catalogues')
  st.metric('Documents intégrés',len(base['stats'])); st.metric('Pages PDF',sum(x['pages'] for x in base['stats']))
  st.link_button('Consulter les 42 catalogues ALLUCO', 'https://anyflip.com/bookcase/lannb/', use_container_width=True)
- st.caption('Bibliothèque en ligne : consultation externe. Recherche IA : documents intégrés et PDF ajoutés.')
+ st.caption('42 catalogues en ligne · Recherche dans les documents indexés.')
  st.divider()
  uploads=st.file_uploader('Ajouter des PDF (session)',type='pdf',accept_multiple_files=True)
  import hashlib
@@ -75,7 +100,7 @@ with st.sidebar:
  for key in list(cache):
   if key not in active: del cache[key]
  scope=st.selectbox('Source de recherche',['Tous','PDF ajoutés']+list(dict.fromkeys([x['book'] for x in rows])),key='source_v5')
- st.caption(f'Version 5.1 · {len(rows)} entrées disponibles')
+ st.caption(f'Version 6.0 · {len(rows)} entrées disponibles')
  st.caption('Mohamed Mahdi Maatoug • Ingénieur informatique')
  if st.button('Nouvelle conversation'): st.session_state.history=[]; st.session_state.lastref=''
 if scope=='PDF ajoutés': rows=[r for r in rows if r['kind']=='PDF ajouté']
@@ -87,15 +112,12 @@ with st.expander('Calcul de poids théorique'):
 for role,msg,hits in st.session_state.history:
  with st.chat_message(role):
   st.write(msg)
-  for x in hits:
-   with st.expander(f"{x['book']} · page PDF {x['page']} · {x['kind']}",expanded=x['kind']=='Lecture visuelle'):
-    t=x['text']; st.text(t[:1800])
+  for x in hits[:1]:
+   st.caption(f"Source : {x['book']} · Page PDF {x['page']}")
 q=st.chat_input('Ex. AL15420, FB008, couleurs structurelles…')
 if q:
  effective=q
  if not refs(q) and re.search(r'poids|dimension|longueur|weight',q,re.I) and st.session_state.lastref: effective+=' '+st.session_state.lastref
  if refs(q): st.session_state.lastref=refs(q)[0]
  msg,hits=answer(effective,rows)
- if hits:
-  msg='**Informations trouvées**\n\n'+ '\n\n'.join(f"{x['book']} — page PDF {x['page']}\n\n{excerpt(x['text'],effective)}" for x in hits[:2])+'\n\nExtraits documentaires à vérifier avant utilisation technique.'
  st.session_state.history.extend([('user',q,[]),('assistant',msg,hits)]); st.rerun()
